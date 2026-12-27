@@ -21,7 +21,24 @@ pip-selfcheck.json
 
 # Build directories
 build/
+build_*/
+obj/
+obj_avx2/
+.lore_build_*/
 dist/
+
+# Compiled test and KAT binaries
+KAT_KEM_*
+PQCgenKAT_pke_*
+test_lore_*
+test_speed_*
+test_vectors_*
+test_bch_*
+test_l4_*
+test_sampler_*
+test_arithmetic_*
+test_call_layer_*
+gmon.out
 
 # IDE and Editor specific
 .vscode/
