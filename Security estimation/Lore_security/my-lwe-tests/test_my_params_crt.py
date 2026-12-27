@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 
@@ -46,35 +47,49 @@ class DiscreteDistribution(NoiseDistribution):
         return f"DiscreteDist(mu={float(self.mean):.2f}, sigma={float(self.stddev):.3f})"
 
 
+def rop_bits(cost) -> float:
+    """Safely convert a Cost entry's rop to log2 float bits."""
+    if cost is None:
+        return math.inf
+    rop = cost.get("rop")
+    if rop is None or rop is oo:
+        return math.inf
+    try:
+        bits = float(log(RR(rop), 2))
+        return bits if math.isfinite(bits) else math.inf
+    except Exception:
+        return math.inf
+
+
 # Marginal public-key rounding error laws under randomized even rounding:
-# L1 (H profile): {-1: 1/4, 0: 1/2, +1: 1/4}
-# L2-L4 (K profiles): {-2: 1/32, -1: 1/4, 0: 7/16, +1: 1/4, +2: 1/32}
+# LORE-128:     {-1: 1/4, 0: 1/2, +1: 1/4}
+# LORE-256..512: {-2: 1/32, -1: 1/4, 0: 7/16, +1: 1/4, +2: 1/32}
 H_ROUNDING_ERROR = {-1: 1 / 4, 0: 1 / 2, 1: 1 / 4}
 K_ROUNDING_ERROR = {-2: 1 / 32, -1: 1 / 4, 0: 7 / 16, 1: 1 / 4, 2: 1 / 32}
 
 LORE_PARAMS = {
-    "LORE-128 (L1)": {
+    "LORE-128": {
         "n_ring": 512,
         "k": 1,
         "t": 2,
         "s_counts": {-2: 1, -1: 50, 0: 410, 1: 50, 2: 1},
         "e_dist": H_ROUNDING_ERROR,
     },
-    "LORE-256 (L2)": {
+    "LORE-256": {
         "n_ring": 512,
         "k": 2,
         "t": 2,
         "s_counts": {-2: 8, -1: 88, 0: 832, 1: 88, 2: 8},
         "e_dist": K_ROUNDING_ERROR,
     },
-    "LORE-384 (L3)": {
+    "LORE-384": {
         "n_ring": 512,
         "k": 3,
         "t": 4,
         "s_counts": {-2: 38, -1: 169, 0: 1122, 1: 169, 2: 38},
         "e_dist": K_ROUNDING_ERROR,
     },
-    "LORE-512 (L4-A)": {
+    "LORE-512": {
         "n_ring": 1024,
         "k": 2,
         "t": 2,
@@ -95,12 +110,16 @@ def main():
         params = LWE.Parameters(n=dim, q=q, Xs=dist_s, Xe=dist_e, m=dim, tag=name)
 
         print(f"\n=== {name}: n={cfg['n_ring']}, k={cfg['k']}, t={cfg['t']}, Q={q} ===")
-        classical = LWE.estimate(params, quiet=True, red_cost_model=RC.MATZOV)
-        min_c = min((c["rop"] for c in classical.values() if c and c.get("rop")), default=oo)
-        quantum = LWE.estimate(params, quiet=True, red_cost_model=RC.ChaLoy21)
-        min_q = min((c["rop"] for c in quantum.values() if c and c.get("rop")), default=oo)
-        print(f"Classical min (MATZOV): {float(log(min_c, 2)):.2f} bits")
-        print(f"Quantum   min (ChaLoy21): {float(log(min_q, 2)):.2f} bits")
+        for label, model in (("Classical (MATZOV)", RC.MATZOV), ("Quantum (ChaLoy21)", RC.ChaLoy21)):
+            res = LWE.estimate(params, quiet=True, red_cost_model=model)
+            best_att, best_bits = None, math.inf
+            for att, cost in res.items():
+                bits = rop_bits(cost)
+                print(f"  [{label}] {att:16s}: {bits:7.2f} bits | {cost!r}")
+                if bits < best_bits:
+                    best_bits = bits
+                    best_att = att
+            print(f"  ==> {label} min: {best_bits:.2f} bits ({best_att})")
 
 
 if __name__ == "__main__":

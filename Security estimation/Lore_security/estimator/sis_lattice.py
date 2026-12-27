@@ -5,7 +5,9 @@ Estimate cost of solving SIS using lattice reduction attacks.
 See :ref:`SIS Lattice Attacks` for an introduction what is available.
 
 """
+
 from functools import partial
+import warnings
 
 from sage.all import oo, sqrt, log, RR, floor, cached_function
 from .reduction import beta as betaf
@@ -19,7 +21,6 @@ from .prob import amplify as prob_amplify
 from .io import Logging
 from .conf import red_cost_model as red_cost_model_default
 from .conf import red_shape_model as red_shape_model_default
-from .conf import red_simulator as red_simulator_default
 
 
 class SISLattice:
@@ -54,38 +55,64 @@ class SISLattice:
         log_level=None,
         **kwds,
     ):
+        """
+        Estimate the cost of attacking SIS with a Euclidean length bound.
+
+        TESTS::
+
+            >>> from estimator.sis_lattice import SISLattice
+            >>> from estimator.sis_parameters import SISParameters
+            >>> from estimator.reduction import RC
+            >>> from sage.all import oo
+            >>> q = 2**200
+            >>> params = SISParameters(n=512, q=q, m=1024, length_bound=1000, norm=2, tag="large-q")
+            >>> cost = SISLattice.cost_euclidean(params, d=40, red_cost_model=RC.BDGL16)
+            >>> cost["rop"] == oo and cost["beta"] == 40
+            True
+            >>> params = SISParameters(n=32, q=4294967291, m=128, length_bound=256, norm=2)
+            >>> cost = SISLattice.cost_euclidean(params, red_cost_model=RC.BDGL16)
+            >>> cost["rop"] == oo
+            True
+
+        """
         # Check for triviality
-        if params.length_bound >= (params.q - 1) / 2:
-            raise ValueError("SIS trivially easy. Please set norm bound < (q-1)/2.")
+        if params.length_bound >= params.q:
+            raise ValueError("SIS trivially easy. Please set norm bound < q.")
 
         if d is None:
             d = min(floor(SISLattice._opt_sis_d(params)), params.m)
 
         # First solve for root hermite factor
         delta = SISLattice._solve_for_delta_euclidean(params, d)
-        # Then derive beta from the cost model(s)
-        if delta >= 1 and betaf(delta) <= d:
-            beta = betaf(delta)
+        # Then derive beta from the cost model(s). ``betaf`` returns ``oo`` when
+        # the required block size lies outside the supported search bracket.
+        beta = betaf(delta) if delta >= 1 else oo
+        if beta <= d:
             reduction_possible = True
 
         else:
             beta = d
             reduction_possible = False
 
-        lb = min(RR(sqrt(params.n * log(params.q))), RR(sqrt(d) * params.q ** (params.n / d)))
-        return costf(
-            red_cost_model, beta, d, predicate=params.length_bound > lb and reduction_possible
-        )
+        # Compare min(A, B) for A = sqrt(n log q), B = sqrt(d) q^(n/d) in log space
+        # so q^(n/d) is not evaluated when the other branch is smaller.
+        log_A_sq = log(params.n * log(params.q))
+        log_B_sq = log(d) + 2 * (params.n / d) * log(params.q)
+        if log_A_sq <= log_B_sq:
+            lb = RR(sqrt(params.n * log(params.q)))
+        else:
+            lb = RR(sqrt(d) * params.q ** (params.n / d))
+        return costf(red_cost_model, beta, d, predicate=params.length_bound > lb and reduction_possible)
 
     @staticmethod
     @cached_function
     def cost_infinity(
         beta: int,
         params: SISParameters,
-        simulator,
         zeta: int = 0,
         success_probability: float = 0.99,
         d=None,
+        red_shape_model=red_shape_model_default,
         red_cost_model=red_cost_model_default,
         log_level=None,
         **kwds,
@@ -95,10 +122,10 @@ class SISLattice:
 
         :param params: SIS parameters
         :param beta: Block size used to produce short vectors for reduction
-        :param simulator: Basis profile simulator
         :param zeta: Number of coefficients to set to 0 (ignore)
         :param success_probability: The success probability to target
         :param red_cost_model: How to cost lattice reduction
+        :param red_shape_model: How to model the shape of a reduced basis.
 
         .. note :: This function assumes that the instance is normalized. It runs no optimization,
             it merely reports costs.
@@ -116,6 +143,7 @@ class SISLattice:
         if d_ < beta:
             return Cost(rop=oo, mem=oo)
 
+        simulator = simulator_normalize(red_shape_model)
         r = simulator(d=d_, n=d_ - params.n, q=params.q, beta=beta, xi=1, tau=False)
 
         # Cost the sampling of short vectors.
@@ -148,14 +176,10 @@ class SISLattice:
             gaussian_coords = max(idx_end - idx_start + 1, sieve_dim)
             sigma = vector_length / sqrt(gaussian_coords)
 
-            log_trial_prob = RR(
-                log(1 - 2 * gaussian_cdf(0, sigma, -params.length_bound), 2) * (gaussian_coords)
-            )
+            log_trial_prob = RR(log(1 - 2 * gaussian_cdf(0, sigma, -params.length_bound), 2) * (gaussian_coords))
             log_trial_prob += RR(log((2 * params.length_bound + 1) / params.q, 2) * (idx_start))
 
-        probability = 2 ** min(
-            0, log_trial_prob + RR(log(N, 2))
-        )  # expected number of solutions (max 1)
+        probability = 2 ** min(0, log_trial_prob + RR(log(N, 2)))  # expected number of solutions (max 1)
         ret = Cost()
         ret["rop"] = cost_red
         ret["red"] = bkz_cost["rop"]
@@ -184,13 +208,12 @@ class SISLattice:
 
         return ret
 
-    @classmethod
     def cost_zeta(
-        cls,
+        self,
         zeta: int,
         params: SISParameters,
         ignore_qary: bool = False,
-        red_shape_model=red_simulator_default,
+        red_shape_model=red_shape_model_default,
         red_cost_model=red_cost_model_default,
         d=None,
         log_level=5,
@@ -203,13 +226,11 @@ class SISLattice:
         """
         # step 0. establish baseline cost using worst case euclidean norm estimate
         # length_bound =1 makes sense when norm=∞, but we take logs and divide
-        params_baseline = params.updated(
-            norm=2, length_bound=2 if params.length_bound == 1 else params.length_bound
-        )
-        baseline_cost = lattice(
+        # the shape model is ignored for euclidean estimates, so don't pass it on here
+        params_baseline = params.updated(norm=2, length_bound=2 if params.length_bound == 1 else params.length_bound)
+        baseline_cost = self(
             params_baseline,
             ignore_qary=ignore_qary,
-            red_shape_model=red_shape_model,
             red_cost_model=red_cost_model,
             log_level=log_level + 1,
             **kwds,
@@ -218,20 +239,18 @@ class SISLattice:
         Logging.log("sis_infinity", log_level, f"H0: {repr(baseline_cost)}")
 
         f = partial(
-            cls.cost_infinity,
+            SISLattice.cost_infinity,
             params=params,
             zeta=zeta,
             ignore_qary=ignore_qary,
-            simulator=red_shape_model,
+            red_shape_model=red_shape_model,
             red_cost_model=red_cost_model,
             d=d,
             **kwds,
         )
 
         # step 1. optimize β
-        with local_minimum(
-            40, baseline_cost["beta"] + 1, precision=2, log_level=log_level + 1
-        ) as it:
+        with local_minimum(40, baseline_cost["beta"] + 1, precision=2, log_level=log_level + 1) as it:
             for beta in it:
                 it.update(f(beta))
             for beta in it.neighborhood:
@@ -285,14 +304,19 @@ class SISLattice:
             >>> SIS.lattice(params)
             rop: ≈2^47.0, red: ≈2^47.0, δ: 1.011391, β: 61, d: 276, tag: euclidean
 
-            >>> SIS.lattice(params.updated(norm=oo, length_bound=16), red_shape_model="lgsa")
-            rop: ≈2^61.0, red: ≈2^59.9, sieve: ≈2^60.1, β: 95, η: 126, ζ: 0, d: 2486, prob: 1, ↻: 1, tag: infinity
+            >>> euclid_params = SIS.Parameters(n=32, q=4294967291, m=128, length_bound=256, norm=2)
+            >>> SIS.lattice(euclid_params, red_cost_model=RC.BDGL16, log_level=0)["rop"] == oo
+            True
 
-            >>> SIS.lattice(params.updated(norm=oo, length_bound=16), red_shape_model="cn11")
-            rop: ≈2^65.8, red: ≈2^64.8, sieve: ≈2^64.9, β: 113, η: 142, ζ: 0, d: 2486, prob: 1, ↻: 1, tag: infinity
+            >>> params_inf = SIS.Parameters(n=113, q=2048, length_bound=16, norm=oo)
+            >>> SIS.lattice(params_inf, red_shape_model="lgsa")
+            rop: ≈2^71.5, red: ≈2^70.6, sieve: ≈2^70.5, β: 144, η: 161, ζ: 0, d: 494, prob: 1, ↻: 1, tag: infinity
 
-            >>> SIS.lattice(params.updated(norm=oo, length_bound=1), red_shape_model="cn11")
-            rop: ≈2^246.2, red: ≈2^245.1, sieve: ≈2^245.2, β: 764, η: 751, ζ: 0, d: 2486, prob: 1, ↻: 1, tag: infinity
+            >>> SIS.lattice(params_inf, red_shape_model="cn11")
+            rop: ≈2^74.7, red: ≈2^73.6, sieve: ≈2^73.8, β: 158, η: 172, ζ: 136, d: 358, prob: 1, ↻: 1, tag: infinity
+
+            >>> SIS.lattice(params_inf.updated(length_bound=1, m=None), red_shape_model="cn11")
+            rop: ≈2^333.2, red: ≈2^332.2, sieve: ≈2^332.3, β: 803, η: 784, ζ: 0, d: 1570, prob: ≈2^-75.1, ...
 
         The success condition for euclidean norm bound is derived by determining the root hermite factor required for
         BKZ to produce the required output. For infinity norm bounds, the success conditions are derived using a
@@ -307,13 +331,9 @@ class SISLattice:
         elif params.norm == oo:
             tag = "infinity"
         else:
-            raise NotImplementedError(
-                "SIS attack estimation currently only supports euclidean and infinity norms"
-            )
+            raise NotImplementedError("SIS attack estimation currently only supports euclidean and infinity norms")
 
         if tag == "infinity":
-            red_shape_model = simulator_normalize(red_shape_model)
-
             f = partial(
                 self.cost_zeta,
                 params=params,
@@ -337,6 +357,12 @@ class SISLattice:
                 cost = f(zeta=zeta)
 
         else:
+            if simulator_normalize(red_shape_model) is not simulator_normalize(red_shape_model_default):
+                warnings.warn(
+                    "red_shape_model is ignored for Euclidean (norm=2) SIS estimates; "
+                    "reduction shape simulators apply only to infinity-norm attacks.",
+                    stacklevel=2,
+                )
             cost = self.cost_euclidean(
                 params=params,
                 red_cost_model=red_cost_model,

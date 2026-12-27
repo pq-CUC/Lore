@@ -1,10 +1,11 @@
 import itertools as it
+from math import lgamma
 from multiprocessing import Pool
 from functools import partial
 from dataclasses import dataclass, field
 from typing import Any, Callable, NamedTuple
 
-from sage.all import ceil, floor, log, oo, RR, cached_function, zeta
+from sage.all import ceil, floor, log, oo, pi, RR, cached_function, zeta
 
 from .io import Logging
 from .lwe_parameters import LWEParameters
@@ -22,7 +23,28 @@ def zeta_prime(x):
     return RR((zeta(x+h) - zeta(x-h)))/(2*h)
 
 
-# Low beta Gaussian Heuristic constant for use in NTRU Dense sublattice estimation.
+@cached_function
+def ball_log_vol(n):
+    """
+    return ln(volume of n-dimensional ball)
+    """
+    return RR((n/2.) * log(pi) - lgamma(n/2. + 1))
+
+
+def log_gh(d, logvol=0):
+    """
+    return natural logarithm of an estimate of what the length is of the shortest vector in a
+    lattice of rank `d` and determinant `e**logvol`.
+
+    (used in LWE.primal_hybrid, RC.ZGSA and NTRU.primal_dsd)
+    """
+    if d < 49:
+        return RR(gh_constant[d] + logvol/d)
+
+    return RR(1./d * (logvol - ball_log_vol(d)))
+
+
+# Low beta Gaussian Heuristic constants:
 gh_constant = {1: 0.00000, 2: -0.50511, 3: -0.46488, 4: -0.39100, 5: -0.29759, 6: -0.24880, 7: -0.21970, 8: -0.15748,
                9: -0.14673, 10: -0.07541, 11: -0.04870, 12: -0.01045, 13: 0.02298, 14: 0.04212, 15: 0.07014,
                16: 0.09205, 17: 0.12004, 18: 0.14988, 19: 0.17351, 20: 0.18659, 21: 0.20971, 22: 0.22728, 23: 0.24951,
@@ -45,13 +67,25 @@ small_slope_t8 = {2: 0.04473, 3: 0.04472, 4: 0.04402, 5: 0.04407, 6: 0.04334, 7:
 
 @dataclass
 class LazyEvaluation:
+    """
+    A memoised lookup table that only evaluates the entries that are actually requested.
+
+    Entries are computed on first access and stored in ``eval``, which is grown on demand up to
+    index ``max_n_cache``.  This matters for example for :func:`zeta_precomputed`, where eagerly
+    evaluating all ``max_n_cache + 1`` values takes tens of seconds while typical callers only
+    touch a few hundred of them.
+    """
+
     f: Callable
     max_n_cache: int
     eval: list = field(default_factory=lambda: [])
 
     def __getitem__(self, key):
-        if not self.eval:
-            self.eval = [self.f(i) for i in range(self.max_n_cache + 1)]
+        if key < 0 or key > self.max_n_cache:
+            raise IndexError(f"{key} is outside of the cached range [0, {self.max_n_cache}]")
+
+        for i in range(len(self.eval), key + 1):
+            self.eval.append(self.f(i))
 
         return self.eval[key]
 
@@ -141,7 +175,8 @@ class local_minimum_base:
             msg = (
                 f'warning: "optimal" solution {self._best.low} matches a bound ∈ {self._initial_bounds}.',
             )
-            Logging.log("bins", self._log_level, msg)
+            if Logging.enabled("bins", self._log_level):
+                Logging.log("bins", self._log_level, msg)
 
         raise StopIteration
 
@@ -168,7 +203,8 @@ class local_minimum_base:
 
         """
 
-        Logging.log("bins", self._log_level, f"({self._last_x}, {repr(res)})")
+        if Logging.enabled("bins", self._log_level):
+            Logging.log("bins", self._log_level, f"({self._last_x}, {repr(res)})")
 
         self._all_x.add(self._last_x)
 
@@ -292,15 +328,39 @@ class early_abort_range:
         smallerf=lambda x, best: x <= best,
         suppress_bounds_warning=False,
         log_level=5,
+        patience=1,
+        abort_from=-oo,
     ):
         """
         Create a fresh local minimum search context.
 
         :param start: starting point
         :param stop:  end point (exclusive, optional)
-        :param step:  step size
+        :param step:  step size, or a function mapping the current value to the step size
         :param smallerf: a function to decide if ``lhs`` is smaller than ``rhs``.
         :param suppress_bounds_warning: do not warn if a boundary is picked as optimal
+        :param patience: stop after this many consecutive values rejected by ``smallerf``
+        :param abort_from: values below this bound do not count towards ``patience``
+
+        EXAMPLE::
+
+            >>> from estimator.util import early_abort_range
+            >>> f = {0: 5, 1: 6, 2: 4, 3: 7, 4: 8, 5: 1}
+            >>> it = early_abort_range(0, 6)
+            >>> for x, ctx in it:
+            ...     ctx.update(f[x])
+            >>> it.x, it.y
+            (0, 5)
+            >>> it = early_abort_range(0, 6, patience=2)
+            >>> for x, ctx in it:
+            ...     ctx.update(f[x])
+            >>> it.x, it.y
+            (2, 4)
+            >>> it = early_abort_range(0, 6, abort_from=5)
+            >>> for x, ctx in it:
+            ...     ctx.update(f[x])
+            >>> it.x, it.y
+            (5, 1)
 
         """
 
@@ -316,6 +376,9 @@ class early_abort_range:
         self._last_x = None
         self._next_x = self._start
         self._best = Bounds(None, None)
+        self._patience = patience
+        self._abort_from = abort_from
+        self._stale = 0
 
     def __iter__(self):
         """ """
@@ -328,7 +391,7 @@ class early_abort_range:
             raise StopIteration
 
         self._last_x = self._next_x
-        self._next_x += self._step
+        self._next_x += self._step(self._last_x) if callable(self._step) else self._step
         return self._last_x, self
 
     @property
@@ -341,7 +404,8 @@ class early_abort_range:
 
     def update(self, res):
         """ """
-        Logging.log("lins", self._log_level, f"({self._last_x}, {repr(res)})")
+        if Logging.enabled("lins", self._log_level):
+            Logging.log("lins", self._log_level, f"({self._last_x}, {repr(res)})")
 
         if self._best.low is None:
             self._best = Bounds(self._last_x, res)
@@ -351,8 +415,11 @@ class early_abort_range:
             self._next_x = None
         elif self._smallerf(res, self._best.high):
             self._best = Bounds(self._last_x, res)
-        else:
-            self._next_x = None
+            self._stale = 0
+        elif self._last_x >= self._abort_from:
+            self._stale += 1
+            if self._stale >= self._patience:
+                self._next_x = None
 
 
 def binary_search(
@@ -395,9 +462,12 @@ def _batch_estimatef(f, x, log_level=0, f_repr=None, catch_exceptions=True):
     if f_repr is None:
         f_repr = repr(f)
 
-    Logging.log("batch", log_level, f"f: {f_repr}")
-    Logging.log("batch", log_level, f"x: {x}")
-    Logging.log("batch", log_level, f"f(x): {y!r}")
+    if Logging.enabled("batch", log_level):
+        Logging.log("batch", log_level, f"f: {f_repr}")
+    if Logging.enabled("batch", log_level):
+        Logging.log("batch", log_level, f"x: {x}")
+    if Logging.enabled("batch", log_level):
+        Logging.log("batch", log_level, f"f(x): {y!r}")
 
     return y
 

@@ -1,5 +1,5 @@
 from sage.all import oo
-from .nd import stddevf, Binary, CenteredBinomial, DiscreteGaussian, SparseTernary, UniformMod
+from .nd import stddevf, Binary, CenteredBinomial, DiscreteGaussian, SparseTernary, UniformMod, Ternary, TUniform
 from .lwe_parameters import LWEParameters
 from .ntru_parameters import NTRUParameters
 from .sis_parameters import SISParameters
@@ -127,12 +127,16 @@ NTRUHRSS701Enc = NTRUParameters(
 #
 # https://pq-crystals.org/dilithium/data/dilithium-specification-round3-20210208.pdf
 # Table 1, Page 8
+#
+# q, d, τ, γ1, γ2, (k, ℓ), β from Table 2, Page 15; MSIS instances from Eq. (6) and App. C.3.
+# WkUnf:  [A | t'], m = 256·(k+ℓ+1), ζ  = max(γ1 − β, 2γ2 + 1 + 2^(d−1)·τ), Eq. (7)
+# StrUnf: A,        m = 256·(k+ℓ),   ζ' = max(2(γ1 − β), 4γ2 + 2), Eq. (8)
 
 Dilithium2_MSIS_WkUnf = SISParameters(
     n=256*4,
     q=8380417,
-    length_bound=350209,
-    m=256*9,
+    length_bound=max(2**17 - 78, 2*((8380417-1)//88) + 1 + 2**12*39),
+    m=256*(4+4+1),
     norm=oo,
     tag="Dilithium2_MSIS_WkUnf"
 )
@@ -140,8 +144,8 @@ Dilithium2_MSIS_WkUnf = SISParameters(
 Dilithium2_MSIS_StrUnf = SISParameters(
     n=256*4,
     q=8380417,
-    length_bound=380929,
-    m=256*9,
+    length_bound=max(2*(2**17 - 78), 4*((8380417-1)//88) + 2),
+    m=256*(4+4),
     norm=oo,
     tag="Dilithium2_MSIS_StrUnf"
 )
@@ -149,8 +153,8 @@ Dilithium2_MSIS_StrUnf = SISParameters(
 Dilithium3_MSIS_WkUnf = SISParameters(
     n=256*6,
     q=8380417,
-    length_bound=724481,
-    m=256*6*2,
+    length_bound=max(2**19 - 196, 2*((8380417-1)//32) + 1 + 2**12*49),
+    m=256*(6+5+1),
     norm=oo,
     tag="Dilithium3_MSIS_WkUnf"
 )
@@ -158,8 +162,8 @@ Dilithium3_MSIS_WkUnf = SISParameters(
 Dilithium3_MSIS_StrUnf = SISParameters(
     n=256*6,
     q=8380417,
-    length_bound=1048576,
-    m=256*6*2,
+    length_bound=max(2*(2**19 - 196), 4*((8380417-1)//32) + 2),
+    m=256*(6+5),
     norm=oo,
     tag="Dilithium3_MSIS_StrUnf"
 )
@@ -167,8 +171,8 @@ Dilithium3_MSIS_StrUnf = SISParameters(
 Dilithium5_MSIS_WkUnf = SISParameters(
     n=256*8,
     q=8380417,
-    length_bound=769537,
-    m=256*8*2,
+    length_bound=max(2**19 - 120, 2*((8380417-1)//32) + 1 + 2**12*60),
+    m=256*(8+7+1),
     norm=oo,
     tag="Dilithium5_MSIS_WkUnf"
 )
@@ -176,8 +180,8 @@ Dilithium5_MSIS_WkUnf = SISParameters(
 Dilithium5_MSIS_StrUnf = SISParameters(
     n=256*8,
     q=8380417,
-    length_bound=1048576,
-    m=256*8*2,
+    length_bound=max(2*(2**19 - 120), 4*((8380417-1)//32) + 2),
+    m=256*(8+7),
     norm=oo,
     tag="Dilithium5_MSIS_StrUnf"
 )
@@ -205,7 +209,7 @@ NISTPQC_R3 = (
 Falcon512_Unf = SISParameters(
     n=512,
     q=12289,
-    length_bound=5833.9072,
+    length_bound=34034726**0.5,  # sqrt of ⌊β²⌋, Table 3.3
     m=1024,
     norm=2,
     tag="Falcon512_Unf"
@@ -224,7 +228,7 @@ Falcon512_SKR = NTRUParameters(
 Falcon1024_Unf = SISParameters(
     n=1024,
     q=12289,
-    length_bound=8382.4081,
+    length_bound=70265242**0.5,  # sqrt of ⌊β²⌋, Table 3.3
     m=2048,
     norm=2,
     tag="Falcon1024_Unf"
@@ -326,9 +330,9 @@ Concrete_TFHE586 = LWEParameters(
     Xe=DiscreteGaussian(stddev=2 ** (-13.4) * 2**32),
     tag="Concrete_TFHE586",
 )
-# - Bootstrapping key (Ring-LWE)
+# - Bootstrapping key (GLWE with k = 2, N = 512, i.e. LWE in dimension k·N)
 Concrete_TFHE512 = LWEParameters(
-    n=512,
+    n=2 * 512,
     q=2**32,
     Xs=Binary,
     Xe=DiscreteGaussian(stddev=2 ** (-24.8) * 2**32),
@@ -513,7 +517,7 @@ HElib120_1024 = LWEParameters(
     q=2**38,
     Xs=SparseTernary(32),
     Xe=DiscreteGaussian(stddev=3.2),
-    tag="HElib80_1024",
+    tag="HElib120_1024",
 )
 
 HElib120_2048 = LWEParameters(
@@ -521,7 +525,7 @@ HElib120_2048 = LWEParameters(
     q=2**70,
     Xs=SparseTernary(32),
     Xe=DiscreteGaussian(stddev=3.2),
-    tag="HElib80_2048",
+    tag="HElib120_2048",
 )
 
 HElib120_4096 = LWEParameters(
@@ -529,7 +533,7 @@ HElib120_4096 = LWEParameters(
     q=2**134,
     Xs=SparseTernary(32),
     Xe=DiscreteGaussian(stddev=3.2),
-    tag="HElib80_4096",
+    tag="HElib120_4096",
 )
 
 
@@ -575,4 +579,65 @@ CHHS_4096_82 = LWEParameters(
     Xs=SparseTernary(32),
     Xe=DiscreteGaussian(stddev=stddevf(8)),
     tag="CHHS_4096_82",
+)
+
+# TFHE-rs Parameters
+# https://github.com/zama-ai/tfhe-rs/blob/main/tfhe/src/shortint/parameters/v1_4/classic/tuniform/p_fail_2_minus_128/ks_pbs.rs#L29
+# Key-Switching key (LWE)
+TFHErs_LWE = LWEParameters(
+    n=918,
+    q=2**64,
+    Xs=Binary,
+    Xe=TUniform(45),
+    tag="TFHErs_LWE",
+)
+
+# Bootstrapping key (Ring-LWE)
+TFHErs_RLWE = LWEParameters(
+    n=2048,
+    q=2**64,
+    Xs=Binary,
+    Xe=TUniform(17),
+    tag="TFHErs_RLWE",
+)
+
+# Selected ternary parameters from v2 of the HE Standard, see https://eprint.iacr.org/2024/463, Table 5.2
+HESv2_8192_128_ternary = LWEParameters(
+    n=8192,
+    q=2 ** 214,
+    Xe=DiscreteGaussian(3.19),
+    Xs=Ternary,
+    tag="HESv2_8192_128_ternary"
+)
+
+HESv2_16384_128_ternary = LWEParameters(
+    n=16384,
+    q=2 ** 430,
+    Xe=DiscreteGaussian(3.19),
+    Xs=Ternary,
+    tag="HESv2_16384_128_ternary"
+)
+
+HESv2_32768_128_ternary = LWEParameters(
+    n=32768,
+    q=2 ** 868,
+    Xe=DiscreteGaussian(3.19),
+    Xs=Ternary,
+    tag="HESv2_32768_128_ternary"
+)
+
+HESv2_65536_128_ternary = LWEParameters(
+    n=65536,
+    q=2 ** 1747,
+    Xe=DiscreteGaussian(3.19),
+    Xs=Ternary,
+    tag="HESv2_65536_128_ternary"
+)
+
+HESv2_131072_128_ternary = LWEParameters(
+    n=131072,
+    q=2 ** 3523,
+    Xe=DiscreteGaussian(3.19),
+    Xs=Ternary,
+    tag="HESv2_131072_128_ternary"
 )

@@ -5,23 +5,27 @@ Estimate cost of solving LWE using primal attacks.
 See :ref:`LWE Primal Attacks` for an introduction what is available.
 
 """
+
 from functools import partial
 
-from sage.all import oo, ceil, sqrt, log, RR, ZZ, binomial, cached_function
+from sage.all import oo, ceil, exp, sqrt, log, RR, cached_function
 from .reduction import delta as deltaf
 from .reduction import cost as costf
 from .util import local_minimum
+from .util import log_gh
 from .cost import Cost
 from .lwe_parameters import LWEParameters
 from .simulator import normalize as simulator_normalize
-from .prob import drop as prob_drop
+from .simulator import GSA
+from .prob import guessing_set_and_hit_probability
 from .prob import amplify as prob_amplify
 from .prob import babai as prob_babai
 from .prob import mitm_babai_probability
 from .io import Logging
 from .conf import red_cost_model as red_cost_model_default
 from .conf import red_shape_model as red_shape_model_default
-from .conf import red_simulator as red_simulator_default
+from .conf import max_beta as max_beta_global
+from scipy.optimize import minimize_scalar
 
 
 class PrimalUSVP:
@@ -41,7 +45,7 @@ class PrimalUSVP:
         """
         Find smallest d ∈ [n,m] to satisfy uSVP condition.
 
-        If no such d exists, return the upper bound m.
+        If no such d exists, return oo.
         """
         # Find the smallest d ∈ [n,m] s.t. a*d^2 + b*d + c >= 0
         delta = deltaf(beta)
@@ -62,8 +66,8 @@ class PrimalUSVP:
 
         # solve for ad^2 + bd + c == 0
         disc = b * b - 4 * a * c  # the discriminant
-        if disc < 0:  # no solution, return m
-            return m
+        if disc < 0:  # no solution, return oo
+            return oo
 
         # compute the two solutions
         d1 = (-b + sqrt(disc)) / (2 * a)
@@ -77,7 +81,7 @@ class PrimalUSVP:
             return min(m, ceil(d1))
 
         # otherwise, n must be larger than d2 (since an^2+bn+c<0) so no solution
-        return m
+        return oo
 
     @staticmethod
     @cached_function
@@ -92,13 +96,15 @@ class PrimalUSVP:
     ):
         delta = deltaf(beta)
         xi = PrimalUSVP._xi_factor(params.Xs, params.Xe)
-        m = min(ceil(sqrt(params.n * log(params.q) / log(delta))), m)
         tau = params.Xe.stddev if tau is None else tau
         # Account for homogeneous instances
         if params._homogeneous:
             tau = False  # Tau false ==> instance is homogeneous
 
         d = PrimalUSVP._solve_for_d(params, m, beta, tau, xi) if d is None else d
+        # this beta is not sufficient to reveal the solution with the number of samples m
+        if d == oo:
+            return Cost(rop=oo)
         if d < beta:
             d = beta
         # if d == β we assume one SVP call, otherwise poly calls. This makes the cost curve jump, so
@@ -109,10 +115,7 @@ class PrimalUSVP:
 
         if not tau:
             lhs = log(sqrt(params.Xe.stddev**2 * (beta - 1)))
-            rhs = RR(
-                log(delta) * (2 * beta - d - 1)
-                + (log(xi) * params.n + log(params.q) * (d - params.n - 1)) / d
-            )
+            rhs = RR(log(delta) * (2 * beta - d - 1) + (log(xi) * params.n + log(params.q) * (d - params.n - 1)) / d)
 
         else:
             lhs = log(sqrt(params.Xe.stddev**2 * (beta - 1) + tau**2))
@@ -138,12 +141,19 @@ class PrimalUSVP:
         delta = deltaf(beta)
         if d is None:
             d = min(ceil(sqrt(params.n * log(params.q) / log(delta))), m) + 1
+            d = max(d, beta)
         xi = PrimalUSVP._xi_factor(params.Xs, params.Xe)
         tau = params.Xe.stddev if tau is None else tau
 
         if params._homogeneous:
             tau = False
             d -= 1  # Remove extra dimension in homogeneous instances
+
+        # the basis holds n identity vectors and a Kannan vector if tau, so a smaller d is not a
+        # basis of the lattice we attack: report an infinite cost rather than raising in simulator
+        d_min = params.n + 1 if tau else params.n
+        if d < d_min:
+            return costf(red_cost_model, beta, d, predicate=False)
 
         r = simulator(d=d, n=params.n, q=params.q, beta=beta, xi=xi, tau=tau)
 
@@ -205,8 +215,15 @@ class PrimalUSVP:
 
             >>> Xe=ND.DiscreteGaussian(stddev=3.19)
             >>> params = LWE.Parameters(n=1030, m=2060, q=2**64, Xs=ND.Uniform(0, 1), Xe=Xe)
-            >>> LWE.primal_usvp(params, red_cost_model=RC.BDGL16)  # Issue 95
-            rop: ≈2^56.6, red: ≈2^56.6, δ: 1.009686, β: 91, d: 1618, tag: usvp
+            >>> LWE.primal_usvp(params, red_cost_model=RC.BDGL16)  # Issue #95
+            rop: ≈2^53.1, red: ≈2^53.1, δ: 1.010374, β: 78, d: 1933, tag: usvp
+
+            # small n examples (Issue #181)
+            >>> params = LWE.Parameters(n=11, q = 2**128, Xs=ND.UniformMod(2**128), Xe=ND.UniformMod(2**124))
+            >>> LWE.primal_usvp(params)
+            rop: ≈2^126.0, red: ≈2^126.0, δ: 1.004356, β: 351, d: 455, tag: usvp
+            >>> LWE.primal_usvp(params, red_shape_model=Simulator.CN11)
+            rop: ≈2^127.1, red: ≈2^127.1, δ: 1.004315, β: 356, d: 443, tag: usvp
 
         The success condition was formulated in [USENIX:ADPS16]_ and studied/verified in
         [AC:AGVW17]_, [C:DDGR20]_, [PKC:PosVir21]_. The treatment of small secrets is from
@@ -221,27 +238,32 @@ class PrimalUSVP:
         else:
             m = params.m
 
-        if red_shape_model == "gsa":
-            with local_minimum(40, max(min(2 * params.n, m), 41), precision=5) as it:
+        simulator = simulator_normalize(red_shape_model)
+        if simulator == GSA:
+            precision = 5
+            step = precision**2
+            max_beta = max(min(max_beta_global, m), 40 + step)
+            # initial search: coarse scan with step size `step` to land in the correct zone
+            seed = min(
+                range(40, max_beta, step),
+                key=lambda b: self.cost_gsa(beta=b, params=params, m=m, red_cost_model=red_cost_model, **kwds)["rop"],
+            )
+            # second search: refine to the minimum over [seed - step, seed + step] ∩ [40, max_beta]
+            with local_minimum(max(40, seed - step), min(seed + step + 1, max_beta)) as it:
                 for beta in it:
-                    cost = self.cost_gsa(
-                        beta=beta, params=params, m=m, red_cost_model=red_cost_model, **kwds
-                    )
+                    cost = self.cost_gsa(beta=beta, params=params, m=m, red_cost_model=red_cost_model, **kwds)
                     it.update(cost)
                 for beta in it.neighborhood:
-                    cost = self.cost_gsa(
-                        beta=beta, params=params, m=m, red_cost_model=red_cost_model, **kwds
-                    )
+                    cost = self.cost_gsa(beta=beta, params=params, m=m, red_cost_model=red_cost_model, **kwds)
                     it.update(cost)
                 cost = it.y
+            # check against seed cost, and take the lowest
+            seed_cost = self.cost_gsa(beta=seed, params=params, m=m, red_cost_model=red_cost_model, **kwds)
+            if seed_cost["rop"] < cost["rop"]:
+                cost = seed_cost
             cost["tag"] = "usvp"
             cost["problem"] = params
             return cost.sanity_check()
-
-        try:
-            red_shape_model = simulator_normalize(red_shape_model)
-        except ValueError:
-            pass
 
         # step 0. establish baseline
         cost_gsa = self(
@@ -249,19 +271,18 @@ class PrimalUSVP:
             red_cost_model=red_cost_model,
             red_shape_model="gsa",
         )
-
-        Logging.log("usvp", log_level + 1, f"GSA: {repr(cost_gsa)}")
+        if Logging.enabled("usvp", log_level + 1):
+            Logging.log("usvp", log_level + 1, f"GSA: {repr(cost_gsa)}")
 
         f = partial(
             self.cost_simulator,
-            simulator=red_shape_model,
+            simulator=simulator,
             red_cost_model=red_cost_model,
             m=m,
             params=params,
         )
 
         # step 1. find β
-
         with local_minimum(
             max(cost_gsa["beta"] - ceil(0.10 * cost_gsa["beta"]), 40),
             max(cost_gsa["beta"] + ceil(0.20 * cost_gsa["beta"]), 40),
@@ -269,16 +290,17 @@ class PrimalUSVP:
             for beta in it:
                 it.update(f(beta=beta, **kwds))
             cost = it.y
-
-        Logging.log("usvp", log_level, f"Opt-β: {repr(cost)}")
+        if Logging.enabled("usvp", log_level):
+            Logging.log("usvp", log_level, f"Opt-β: {repr(cost)}")
 
         if cost and optimize_d:
             # step 2. find d
-            with local_minimum(params.n, stop=cost["d"] + 1) as it:
+            with local_minimum(max(params.n, cost["beta"]), stop=cost["d"] + 1) as it:
                 for d in it:
                     it.update(f(d=d, beta=cost["beta"], **kwds))
                 cost = it.y
-            Logging.log("usvp", log_level + 1, f"Opt-d: {repr(cost)}")
+            if Logging.enabled("usvp", log_level + 1):
+                Logging.log("usvp", log_level + 1, f"Opt-d: {repr(cost)}")
 
         cost["tag"] = "usvp"
         cost["problem"] = params
@@ -296,40 +318,198 @@ class PrimalHybrid:
         return Cost(rop=max(d, 1) ** 2)
 
     @classmethod
-    def svp_dimension(cls, r, D):
+    def svp_dimension(cls, r, beta, D, is_homogeneous=False):
         """
-        Return η for a given lattice shape and distance.
+        Return required SVP dimension for a given lattice shape and distance,
+        using the success condition specified in [USENIX:ADPS16]_.
 
         :param r: squared Gram-Schmidt norms
+        :param beta: block size used to get this basis profile
+        :param D: error distribution
+        :param is_homogeneous: whether to perform Kannan's embedding
+        :return: required SVP dimension to obtain a shortest vector in the (embedding) lattice.
+        """
+        d, eta = len(r), beta
+        if not is_homogeneous:
+            d += 1  # Kannan embedding
+
+        log_proj_vol = sum(0.5 * log(r_i) for r_i in r[d - eta :])
+        if not is_homogeneous:
+            log_proj_vol += log(D.stddev)  # Kannan embedding
+        # Loop invariant:
+        # log_proj_vol = log(Vol(Lambda(b_{d-eta}, b_{d-eta+1}, ..., b_{d-1}))) (+log(D.stddev))
+
+        def success():
+            return D.stddev**2 * eta <= exp(2.0 * log_gh(eta, log_proj_vol))
+
+        # Find smallest eta ∈ [2, d] satisfying the success condition from [USENIX:ADPS16]_.
+        # Namely, given tau = stddev(D), we look for the smallest `eta` such that (pi_{d-eta}(e), tau) is a shortest
+        # lattice vector in the embedding lattice given by the basis:
+        # [pi_{d-eta}(B) | * ]
+        # [       0      |tau],
+        # where B is a basis of a random lattice.
+        # If `is_homogeneous`, the basis is simply [pi_{d-eta}(B)].
+        if success():
+            # It appears the size of our SVP call can be even smaller than beta. Now, we iteratively decrease eta as
+            # long as the success condition still holds.
+            # Note: we cannot try eta = 2,3,... until success, because this gives issues in extremely low dimensions.
+            while eta >= 2 and success():
+                # Decrease eta by one, and update the volume.
+                log_proj_vol -= 0.5 * log(r[d - eta])
+                eta -= 1
+            eta += 1  # eta >= 2
+        else:
+            # It appears we need to increase eta until we have success.
+            while eta < d + 1 and eta < max_beta_global and not success():
+                # Increase eta by one, and update the volume.
+                eta += 1
+                log_proj_vol += 0.5 * log(r[d - eta])
+            # Note: if eta = d + 1, then it's impossible, so stronger lattice reduction is needed (higher `beta`).
+        return eta
+
+    @classmethod
+    @cached_function
+    def beta_params(
+        cls,
+        beta: int,
+        params: LWEParameters,
+        zeta: int = 0,
+        babai=False,
+        mitm=False,
+        m: int = oo,
+        d: int = None,
+        red_shape_model=red_shape_model_default,
+        red_cost_model=red_cost_model_default,
+        log_level=5,
+    ):
+        """
+        The costs in a Primal Hybrid attack when we run BKZ-β on the lattice basis.
+
+        :param beta: blocksize.
+        :param params: LWE parameters.
+        :param zeta: guessing dimension.
+        :param babai: Insist on Babai's algorithm for finding close vectors.
+        :param mitm: Simulate MITM approach (√ of search space).
+        :param m: number of LWE samples.
+        :param d: rank of lattice to BKZ reduce. If None, we calculate the optimal dimension.
+
+        We return a dictionary of the following values:
+
+        - bkz_cost: the cost of BKZ-β according to the cost model
+        - d: the lattice rank.
+        - svp_cost: the cost of the CVP call when we use this β, according to babai=True/False.
+        - eta: the projection dimension.
+        - babai_probability: the probability the Babai lift in the CVP subroutine succeeds.
+        - mitm_probability: the probability a mitm speedup succeeds. If mitm=False, returns 1.
+
+        TESTS:
+
+        The basis below holds ``d - (n - zeta)`` q-vectors, so a dimension at or below ``n - zeta``
+        is not a basis of the lattice we attack. The dimension that is optimal under the GSA can be
+        smaller than that::
+
+            >>> from estimator import *
+            >>> from estimator.lwe_primal import PrimalHybrid
+            >>> params, zeta = schemes.CHHS_2048_38, 0
+            >>> kwds = {"params": params, "zeta": zeta, "babai": True, "mitm": True, "m": 4096}
+            >>> d = PrimalHybrid.beta_params(beta=40, red_shape_model="CN11", **kwds)["d"]
+            >>> params.n, zeta, d, d - (params.n - zeta)
+            (2048, 0, 2049, 1)
+
+        At β=40 reduction leaves the secret block of this instance untouched, so the lift would
+        need all 2048 secret coefficients to be zero, which a weight 64 secret cannot do (PR
+        #253)::
+
+            >>> PrimalHybrid.beta_params(beta=40, red_shape_model="CN11", **kwds)["babai_probability"]
+            0.000000000000000
+            >>> PrimalHybrid.cost(beta=40, red_shape_model="CN11", **kwds)
+            rop: ≈2^inf
 
         """
-        from math import lgamma, log, exp, pi
+        if m - zeta < beta:
+            # cannot BKZ-β on a basis of dimension < β
+            return {"bkz_cost": Cost(rop=oo)}
 
-        def ball_log_vol(n):
-            return (n / 2.0) * log(pi) - lgamma(n / 2.0 + 1)
+        if d is not None and d < beta:
+            # cannot BKZ-β on a basis of dimension < β
+            return {"bkz_cost": Cost(rop=oo)}
 
-        def gaussian_heuristic_log_input(r):
-            n = len(list(r))
-            log_vol = sum(r)
-            log_gh = 1.0 / n * (log_vol - 2 * ball_log_vol(n))
-            return exp(log_gh)
+        simulator = simulator_normalize(red_shape_model)
+        xi = PrimalUSVP._xi_factor(params.Xs, params.Xe)
 
-        d = len(r)
-        r = [log(x) for x in r]
+        # The basis below holds d - (n - zeta) q-vectors, i.e. it consumes that many LWE samples.
+        # So d has to leave room for at least one sample and may not ask for more than we have.
+        d_min = params.n - zeta + 1
+        d_max = m - zeta
+        if d_max < d_min:
+            # too few samples to embed the n - zeta secret coordinates we did not guess
+            return {"bkz_cost": Cost(rop=oo)}
 
-        if d > 4096:
-            for i, _ in enumerate(r):
-                # chosen since RC.ADPS16(1754, 1754).log(2.) = 512.168000000000
-                j = d - 1754 + i
-                if (j < d) and (gaussian_heuristic_log_input(r[j:]) < D.stddev**2 * (d - j)):
-                    return ZZ(d - (j - 1))
-            return ZZ(2)
+        if d is None:
+            delta = deltaf(beta)
+            d = max(beta, min(ceil(sqrt((params.n - zeta) * log(params.q / xi) / log(delta))), d_max))
+            # the dimension optimal under the GSA can be smaller than n - zeta, which is not a
+            # basis of the lattice we attack
+            d = max(d, d_min)
+            if d > d_max:
+                return {"bkz_cost": Cost(rop=oo)}
+        elif not d_min <= d <= d_max:
+            return {"bkz_cost": Cost(rop=oo)}
 
+        # 1. Simulate BKZ-β
+        # We simulate BKZ-β on the dxd basis B_BKZ:
+        # [q I_m |  A_{n - zeta}  ]
+        # [  0   | xi I_{n - zeta}]
+        # r holds the simulated squared GSO norms after BKZ-β
+        r = simulator(d, params.n - zeta, params.q, beta, xi=xi, tau=False, dual=True)
+        bkz_cost = costf(red_cost_model, beta, d)
+
+        # 2. Required SVP dimension η + 1
+        # We select η such that (pi_{d - η + 1}(e | s_{n - zeta}), tau) is the shortest vector in
+        # [pi(B_BKZ) | t ]
+        # [    0     |tau]
+        if babai:
+            eta = 2
+            svp_cost = PrimalHybrid.babai_cost(d)
         else:
-            for i, _ in enumerate(r):
-                if gaussian_heuristic_log_input(r[i:]) < D.stddev**2 * (d - i):
-                    return ZZ(d - (i - 1))
-            return ZZ(2)
+            # we scaled the lattice so that χ_e is what we want
+            svp_dim = PrimalHybrid.svp_dimension(r, beta, params.Xe, params._homogeneous)
+            eta = svp_dim if params._homogeneous else svp_dim - 1
+            if eta > d:
+                # Lattice reduction was not strong enough to "reveal" the LWE solution.
+                # A larger `beta` should perhaps be attempted.
+                return {"svp_cost": Cost(rop=oo)}
+            # we make one svp call on a lattice of rank eta + 1
+            svp_cost = costf(red_cost_model, svp_dim, svp_dim)
+            # when η ≪ β, lifting may be a bigger cost
+            svp_cost["rop"] += PrimalHybrid.babai_cost(d - eta)["rop"]
+
+        # Coordinates whose Gram-Schmidt vector reduction left as a secret axis ξ⋅e_i are lifted
+        # correctly only if that secret coefficient is zero, see :func:`estimator.prob.babai`.
+        if babai:
+            babai_probability = prob_babai(r, sqrt(d) * params.Xe.stddev, xi=xi, Xs=params.Xs)
+        else:
+            babai_probability = prob_babai(
+                r[: d - eta], sqrt(d - eta) * params.Xe.stddev, xi=xi, Xs=params.Xs
+            )
+
+        if mitm and zeta > 0:
+            if babai:
+                mitm_probability = mitm_babai_probability(r, params.Xe.stddev)
+            else:
+                # TODO: the probability in this case needs to be analysed
+                mitm_probability = 1
+        else:
+            mitm_probability = 1
+
+        return {
+            "bkz_cost": bkz_cost,
+            "d": d,
+            "svp_cost": svp_cost,
+            "eta": eta,
+            "babai_probability": babai_probability,
+            "mitm_probability": mitm_probability,
+        }
 
     @staticmethod
     @cached_function
@@ -341,8 +521,10 @@ class PrimalHybrid:
         mitm=False,
         m: int = oo,
         d: int = None,
-        simulator=red_simulator_default,
+        red_shape_model=red_shape_model_default,
         red_cost_model=red_cost_model_default,
+        search_space=None,
+        hit_probability=None,
         log_level=5,
     ):
         """
@@ -355,97 +537,83 @@ class PrimalHybrid:
         :param mitm: Simulate MITM approach (√ of search space).
         :param m: We accept the number of samples to consider from the calling function.
         :param d: We optionally accept the dimension to pick.
+        :param search_space: the size of the search space in a primal hybrid attack.
+        :param hit_probability: the probability this search space hits the secret.
 
         .. note :: This is the lowest level function that runs no optimization, it merely reports
            costs.
 
         """
-        if d is None:
-            delta = deltaf(beta)
-            d = min(ceil(sqrt(params.n * log(params.q) / log(delta))), m) + 1
-        d -= zeta
-
-        if d < beta:
-            # cannot BKZ-β on a basis of dimension < β
+        beta_params = PrimalHybrid.beta_params(
+            beta=beta,
+            params=params,
+            zeta=zeta,
+            babai=babai,
+            mitm=mitm,
+            m=m,
+            d=d,
+            red_shape_model=red_shape_model,
+            red_cost_model=red_cost_model,
+        )
+        if len(beta_params.keys()) == 1:
+            # this beta is not sufficient to reveal the error for these params,
+            # either due to insufficient samples or projection dim > d.
             return Cost(rop=oo)
 
-        xi = PrimalUSVP._xi_factor(params.Xs, params.Xe)
-        tau = 1
-        # 1. Simulate BKZ-β
-        # TODO: pick τ as non default value
-
-        if params._homogeneous:
-            tau = False
-            d -= 1
-
-        r = simulator(d, params.n - zeta, params.q, beta, xi=xi, tau=tau, dual=True)
-
-        bkz_cost = costf(red_cost_model, beta, d)
-
-        # 2. Required SVP dimension η
-        if babai:
-            eta = 2
-            svp_cost = PrimalHybrid.babai_cost(d)
-        else:
-            # we scaled the lattice so that χ_e is what we want
-            eta = PrimalHybrid.svp_dimension(r, params.Xe)
-            if eta > d:
-                # Lattice reduction was not strong enough to "reveal" the LWE solution.
-                # A larger `beta` should perhaps be attempted.
-                return Cost(rop=oo)
-            svp_cost = costf(red_cost_model, eta, eta)
-            # when η ≪ β, lifting may be a bigger cost
-            svp_cost["rop"] += PrimalHybrid.babai_cost(d - eta)["rop"]
-
-        # 3. Search
-        # We need to do one BDD call at least
-        search_space, probability, hw = 1, 1.0, 0
-
+        # Search
         # MITM or no MITM
         # TODO: this is rather clumsy as a model
         def ssf(x):
             if mitm:
-                return RR(sqrt(x))
+                # we sqrt a float here, as a symbolic sqrt of the (large) integer search space is slow
+                return sqrt(RR(x))
             else:
                 return x
 
-        # e.g. (-1, 1) -> two non-zero per entry
-        base = params.Xs.bounds[1] - params.Xs.bounds[0]
+        # if no search_space provided, we determine the optimal one recursively
+        if search_space is None or hit_probability is None:
+            f = partial(
+                PrimalHybrid.cost,
+                beta=beta,
+                params=params,
+                zeta=zeta,
+                babai=babai,
+                mitm=mitm,
+                m=m,
+                d=beta_params["d"],
+                red_shape_model=red_shape_model,
+                red_cost_model=red_cost_model,
+            )
+            min_hw = max(0, zeta - params.n + params.Xs.hamming_weight)
+            max_hw = min(params.Xs.hamming_weight, zeta)
+            cost = Cost(rop=oo)
+            for hw in range(min_hw, max_hw + 1):
+                search_space, hit_probability = guessing_set_and_hit_probability(zeta, params.Xs, hw)
+                new_cost = f(search_space=search_space, hit_probability=hit_probability)
+                if new_cost["rop"] > cost["rop"]:
+                    # cost has started increasing, time to stop
+                    return cost
+                cost = new_cost
+            return cost
 
-        if zeta:
-            # the number of non-zero entries
-            h = params.Xs.hamming_weight
-            probability = RR(prob_drop(params.n, h, zeta))
-            hw = 1
-            while hw < min(h, zeta):
-                new_search_space = binomial(zeta, hw) * base**hw
-                if svp_cost.repeat(ssf(search_space + new_search_space))["rop"] >= bkz_cost["rop"]:
-                    break
-                search_space += new_search_space
-                probability += prob_drop(params.n, h, zeta, fail=hw)
-                hw += 1
+        else:
+            # we have the search_space and hit probability
+            svp_cost = beta_params["svp_cost"].repeat(ssf(search_space))
+            probability = hit_probability
 
-            svp_cost = svp_cost.repeat(ssf(search_space))
+        probability *= beta_params["babai_probability"]
+        probability *= beta_params["mitm_probability"]
 
-        if mitm and zeta > 0:
-            if babai:
-                probability *= mitm_babai_probability(r, params.Xe.stddev)
-            else:
-                # TODO: the probability in this case needs to be analysed
-                probability *= 1
-
-        if eta <= 20 and d >= 0:  # NOTE: η: somewhat arbitrary bound, d: we may guess it all
-            probability *= RR(prob_babai(r, sqrt(d) * params.Xe.stddev))
-
+        bkz_cost = beta_params["bkz_cost"]
         ret = Cost()
         ret["rop"] = bkz_cost["rop"] + svp_cost["rop"]
         ret["red"] = bkz_cost["rop"]
         ret["svp"] = svp_cost["rop"]
         ret["beta"] = beta
-        ret["eta"] = eta
+        ret["eta"] = beta_params["eta"]
         ret["zeta"] = zeta
         ret["|S|"] = search_space
-        ret["d"] = d
+        ret["d"] = beta_params["d"]
         ret["prob"] = probability
 
         ret.register_impermanent(
@@ -458,14 +626,13 @@ class PrimalHybrid:
             prob=False,
         )
 
-        # 4. Repeat whole experiment ~1/prob times
+        # Repeat whole experiment ~1/prob times
         if probability and not RR(probability).is_NaN():
             ret = ret.repeat(
                 prob_amplify(0.99, probability),
             )
         else:
             return Cost(rop=oo)
-
         return ret
 
     @classmethod
@@ -473,7 +640,7 @@ class PrimalHybrid:
         cls,
         zeta: int,
         params: LWEParameters,
-        red_shape_model=red_simulator_default,
+        red_shape_model=red_shape_model_default,
         red_cost_model=red_cost_model_default,
         m: int = oo,
         babai: bool = True,
@@ -485,7 +652,6 @@ class PrimalHybrid:
         """
         This function optimizes costs for a fixed guessing dimension ζ.
         """
-
         # step 0. establish baseline
         baseline_cost = primal_usvp(
             params,
@@ -495,7 +661,8 @@ class PrimalHybrid:
             log_level=log_level + 1,
             **kwds,
         )
-        Logging.log("bdd", log_level, f"H0: {repr(baseline_cost)}")
+        if Logging.enabled("bdd", log_level):
+            Logging.log("bdd", log_level, f"H0: {repr(baseline_cost)}")
 
         f = partial(
             cls.cost,
@@ -503,33 +670,55 @@ class PrimalHybrid:
             zeta=zeta,
             babai=babai,
             mitm=mitm,
-            simulator=red_shape_model,
+            red_shape_model=red_shape_model,
             red_cost_model=red_cost_model,
             m=m,
             **kwds,
         )
 
-        # step 1. optimize β
-        with local_minimum(
-            40, baseline_cost["beta"] + 1, precision=2, log_level=log_level + 1
-        ) as it:
-            for beta in it:
-                it.update(f(beta))
-            for beta in it.neighborhood:
-                it.update(f(beta))
-            cost = it.y
+        if baseline_cost["rop"] == oo:
+            # these parameters mean usvp does not succeed for any beta < max_beta_global,
+            # so we search over the full beta range
+            max_beta = max_beta_global
+        else:
+            max_beta = baseline_cost["beta"]
 
-        Logging.log("bdd", log_level, f"H1: {cost!r}")
+        # step 1. optimize β. If zeta > 0, optimize search space.
+        # the cost curve with beta is non-smooth, with sudden jumps due to the search space changing. We eliminate
+        # these jumps by instead fixing the search space, and finding the best attack for that search space.
+        # we then loop over increasing search spaces to find the best overall attack.
+        # our search space is formed of all zeta length strings of weight at most hw for some hw.
+        # the smallest admissable hw
+        min_hw = max(0, zeta - params.Xs.n + params.Xs.hamming_weight)
+        # the largest admissable hw
+        max_hw = min(zeta, params.Xs.hamming_weight)
+        cost = Cost(rop=oo)
+        for hw in range(min_hw, max_hw + 1):
+            search_space, hit_probability = guessing_set_and_hit_probability(zeta, params.Xs, hw)
+            precision = 2
+            with local_minimum(40, max_beta + precision, precision=precision, log_level=log_level + 1) as it:
+                for beta in it:
+                    it.update(f(beta, search_space=search_space, hit_probability=hit_probability))
+                for beta in it.neighborhood:
+                    it.update(f(beta, search_space=search_space, hit_probability=hit_probability))
+                new_cost = it.y
+            if new_cost["rop"] > cost["rop"]:
+                # cost has started increasing, time to stop
+                break
+            else:
+                cost = new_cost
+        if Logging.enabled("bdd", log_level):
+            Logging.log("bdd", log_level, f"H1: {cost!r}")
 
         # step 2. optimize d
         if cost and cost.get("tag", "XXX") != "usvp" and optimize_d:
-            with local_minimum(
-                params.n, cost["d"] + cost["zeta"] + 1, log_level=log_level + 1
-            ) as it:
+            # d = n - zeta is not a basis of the lattice we attack, the search starts above it
+            with local_minimum(params.n - zeta + 1, cost["d"] + 1, log_level=log_level + 1) as it:
                 for d in it:
                     it.update(f(beta=cost["beta"], d=d))
                 cost = it.y
-            Logging.log("bdd", log_level, f"H2: {cost!r}")
+            if Logging.enabled("bdd", log_level):
+                Logging.log("bdd", log_level, f"H2: {cost!r}")
 
         if cost is None:
             return Cost(rop=oo)
@@ -579,16 +768,16 @@ class PrimalHybrid:
             >>> from estimator import *
             >>> params = schemes.Kyber512.updated(Xs=ND.SparseTernary(16))
             >>> LWE.primal_hybrid(params, mitm=False, babai=False)
-            rop: ≈2^91.5, red: ≈2^90.7, svp: ≈2^90.2, β: 178, η: 21, ζ: 256, |S|: ≈2^56.6, d: 531, prob: 0.003, ↻: 1...
+            rop: ≈2^87.7, red: ≈2^87.0, svp: ≈2^86.3, β: 127, η: 18, ζ: 302, |S|: ≈2^45.9, d: 410, prob: ≈2^-19.2, ↻...
 
             >>> LWE.primal_hybrid(params, mitm=False, babai=True)
-            rop: ≈2^88.6, red: ≈2^88.0, svp: ≈2^87.2, β: 98, η: 2, ζ: 322, |S|: ≈2^39.7, d: 347, prob: ≈2^-28.4, ↻: ...
+            rop: ≈2^88.2, red: ≈2^87.3, svp: ≈2^87.1, β: 119, η: 2, ζ: 304, |S|: ≈2^45.9, d: 401, prob: ≈2^-21.6, ↻...
 
             >>> LWE.primal_hybrid(params, mitm=True, babai=False)
-            rop: ≈2^73.7, red: ≈2^72.7, svp: ≈2^72.6, β: 108, η: 18, ζ: 316, |S|: ≈2^82.5, d: 370, prob: 0.001, ↻: ...
+            rop: ≈2^72.0, red: ≈2^70.7, svp: ≈2^71.3, β: 106, η: 18, ζ: 320, |S|: ≈2^82.8, d: 374, prob: 0.002, ↻: 1...
 
             >>> LWE.primal_hybrid(params, mitm=True, babai=True)
-            rop: ≈2^85.8, red: ≈2^84.8, svp: ≈2^84.8, β: 105, η: 2, ζ: 364, |S|: ≈2^85.0, d: 317, prob: ≈2^-23.4, ↻:...
+            rop: ≈2^85.4, red: ≈2^83.6, svp: ≈2^84.9, β: 111, η: 2, ζ: 366, |S|: ≈2^90.9, d: 330, prob: ≈2^-20.5, ↻...
 
         TESTS:
 
@@ -596,17 +785,19 @@ class PrimalHybrid:
 
             >>> params = LWE.Parameters(2**10, 2**100, ND.DiscreteGaussian(3.19), ND.DiscreteGaussian(3.19))
             >>> LWE.primal_bdd(params)
-            rop: ≈2^43.6, red: ≈2^43.6, svp: ≈2^22.1, β: 40, η: 2, d: 1516, tag: bdd
+            rop: ≈2^43.6, red: ≈2^43.6, svp: ≈2^22.1, β: 40, η: 1, d: 1512, tag: bdd
 
         We also test a LWE instance with a large error (coming from issue #106)::
 
             >>> LWE.primal_bdd(LWE.Parameters(n=256, q=12289, Xs=ND.UniformMod(2), Xe=ND.UniformMod(1024)))
-            rop: ≈2^116.2, red: ≈2^41.3, svp: ≈2^116.2, β: 40, η: 340, d: 340, tag: bdd
+            rop: ≈2^115.4, red: ≈2^76.7, svp: ≈2^115.4, β: 170, η: 336, d: 336, tag: bdd
 
             >>> LWE.primal_bdd(LWE.Parameters(n=700, q=2**64, Xs=ND.UniformMod(2), Xe=ND.UniformMod(2**59)))
-            rop: ≈2^263.2, red: ≈2^42.8, svp: ≈2^263.2, β: 40, η: 867, d: 867, tag: bdd
+            rop: ≈2^249.8, red: ≈2^225.4, svp: ≈2^249.8, β: 702, η: 818, d: 1023, tag: bdd
 
-
+            # small n example (Issue #182)
+            >>> LWE.primal_bdd(LWE.Parameters(n=8, q = 2**128, Xs=ND.UniformMod(2**128), Xe=ND.UniformMod(2**(126))))
+            rop: ≈2^185.5, red: ≈2^184.4, svp: ≈2^184.7, β: 585, η: 585, d: 585, tag: bdd
         """
 
         if zeta == 0:
@@ -618,8 +809,6 @@ class PrimalHybrid:
 
         # allow for a larger embedding lattice dimension: Bai and Galbraith
         m = params.m + params.n if params.Xs <= params.Xe else params.m
-
-        red_shape_model = simulator_normalize(red_shape_model)
 
         f = partial(
             self.cost_zeta,
@@ -633,21 +822,56 @@ class PrimalHybrid:
         )
 
         if zeta is None:
-            # Find the smallest value for zeta such that the square root of the search space for
-            # zeta is larger than the number of operations to solve uSVP on the whole LWE instance
-            # (without guessing).
-            usvp_cost = primal_usvp(params, red_cost_model=red_cost_model)["rop"]
-            zeta_max = params.n
-            while (
-                zeta_max < params.n and sqrt(params.Xs.resize(zeta_max).support_size()) < usvp_cost
-            ):
-                zeta_max += 1
+            # primal_hybrid cost is generally parabolic with zeta.
+            # We find a range [min_zeta, max_zeta] such that cost is finite over the entire interval.
 
-            with local_minimum(0, min(zeta_max, params.n), log_level=log_level) as it:
-                for zeta in it:
-                    it.update(f(zeta=zeta, optimize_d=False, **kwds))
-            # TODO: this should not be required
-            cost = min(it.y, f(0, optimize_d=False, **kwds))
+            # we search for min_zeta such that cost(min_zeta) is finite, but cost(min_zeta - 1) is infinite.
+            cost_min_zeta = f(zeta=0, optimize_d=False, **kwds)
+            if cost_min_zeta["rop"] < oo:
+                min_zeta = 0
+            else:
+                min_zeta_lower = 0
+                min_zeta_upper = params.n - 1
+                min_zeta = (min_zeta_upper + min_zeta_lower) // 2
+                while min_zeta_upper - min_zeta_lower > 1:
+                    cost_min_zeta = f(min_zeta, optimize_d=False, **kwds)
+                    if cost_min_zeta["rop"] < oo:
+                        min_zeta_upper = min_zeta
+                    else:
+                        min_zeta_lower = min_zeta
+                    min_zeta = (min_zeta_upper + min_zeta_lower) // 2
+
+            # we search for max_zeta such that cost(max_zeta) is finite, but cost(max_zeta + 1) is infinite.
+            cost_max_zeta = f(zeta=params.n - 1, optimize_d=False, **kwds)
+            if cost_max_zeta["rop"] < oo:
+                max_zeta = params.n - 1
+            else:
+                max_zeta_lower = 0
+                max_zeta_upper = params.n - 1
+                max_zeta = (max_zeta_upper + max_zeta_lower) // 2
+                while max_zeta_upper - max_zeta_lower > 1:
+                    cost_max_zeta = f(max_zeta, optimize_d=False, **kwds)
+                    if cost_max_zeta["rop"] < oo:
+                        max_zeta_lower = max_zeta
+                    else:
+                        max_zeta_upper = max_zeta
+                    max_zeta = (max_zeta_upper + max_zeta_lower) // 2
+
+            ret = minimize_scalar(
+                lambda x: log(f(zeta=round(x), optimize_d=False, **kwds)["rop"]),
+                bounds=(min_zeta, max_zeta),
+                method="bounded",
+            )
+
+            zeta = int(ret.x)
+            cost = f(zeta=zeta, optimize_d=False, **kwds)
+            # check a small neighborhood of this zeta
+            precision = 3
+            for zeta in range(max(0, zeta - precision), min(params.n, zeta + precision) + 1):
+                cost = min(cost, f(zeta=zeta, optimize_d=False, **kwds))
+            # minimize_scalar fits to a parabola. This can cause this search to miss minima at extrema
+            cost = min(cost, cost_min_zeta, cost_max_zeta)
+
         else:
             cost = f(zeta=zeta)
 

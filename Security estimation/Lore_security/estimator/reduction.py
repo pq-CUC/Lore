@@ -10,6 +10,10 @@ from .cost import Cost
 
 
 class ReductionCost:
+    # Upper bracket used by ``_beta_find_root``. If the required β is beyond this
+    # range, beta inversion returns ``oo`` rather than pretending the cap is exact.
+    BETA_SEARCH_MAX = 2**16
+
     @staticmethod
     def _delta(beta):
         """
@@ -19,38 +23,36 @@ class ReductionCost:
 
         ```
         # -*- coding: utf-8 -*-
+        from functools import partial
+        from statistics import mean
+        from math import sqrt, exp, log
+        from multiprocessing import Pool
+        from timeit import default_timer
         from fpylll import BKZ, IntegerMatrix
 
-        from multiprocessing import Pool
-        from sage.all import mean, sqrt, exp, log, cputime
 
-        d, trials = 320, 32
+        def f(params, A):
+            q, d = A[-1, -1], A.nrows
+            t1 = default_timer()
+            A = BKZ.reduction(A, params, float_type="dd")
+            t2 = default_timer()
+            return t2 - t1, exp(log(A[0].norm() / sqrt(q)) / d)  # rhf = ||b_0||^{1/n} / det(L)^{1/n^2}
 
-        def f((A, beta)):
 
-            par = BKZ.Param(block_size=beta, strategies=BKZ.DEFAULT_STRATEGY, flags=BKZ.AUTO_ABORT)
-            q = A[-1, -1]
-            d = A.nrows
-            t = cputime()
-            A = BKZ.reduction(A, par, float_type="dd")
-            t = cputime(t)
-            return t, exp(log(A[0].norm()/sqrt(q).n())/d)
+        def run(pool, beta):
+            d, trials = 320, 20  # Dimension & Number of trials
+            As = [IntegerMatrix.random(d, "qary", k=d//2, bits=50) for j in range(trials)]
+            params = BKZ.Param(block_size=beta, strategies=BKZ.DEFAULT_STRATEGY, flags=BKZ.AUTO_ABORT)
+            t, delta = zip(*pool.map(partial(f, params), As))
+            print(f"β:{beta:3d}, δ_0: {mean(delta):.5f}, time: {mean(t):5.2f}s "
+                  f"({trials} trials, {threads} threads)")
+
 
         if __name__ == '__main__':
-            for beta in (5, 10, 15, 20, 25, 28, 30, 35, 40):
-                delta = []
-                t = []
-                i = 0
-                  while i < trials:
-                    threads = int(open("delta.nthreads").read()) # make sure this file exists
-                    pool = Pool(threads)
-                    A = [(IntegerMatrix.random(d, "qary", beta=d//2, bits=50), beta) for j in range(threads)]
-                    for (t_, delta_) in pool.imap_unordered(f, A):
-                        t.append(t_)
-                        delta.append(delta_)
-                    i += threads
-                    print u"β: %2d, δ_0: %.5f, time: %5.1fs, (%2d,%2d)"%(beta, mean(delta), mean(t), i, threads)
-                print
+            threads = int(open("delta.nthreads").read())  # make sure this file exists
+            with Pool(threads) as pool:
+                for beta in (5, 10, 15, 20, 25, 28, 30, 35, 40):
+                    run(pool, beta)
         ```
 
         """
@@ -129,9 +131,29 @@ class ReductionCost:
                 raise RuntimeError("β < 40")
             return beta
         except (RuntimeError, TypeError):
-            # if something fails, use old beta method
+            if ReductionCost._beta_unbracketed(delta):
+                return oo
             beta = ReductionCost._beta_simple(delta)
             return beta
+
+    @staticmethod
+    def _beta_unbracketed(delta):
+        """
+        Return ``True`` when the root-Hermite factor ``δ`` is below
+        ``_delta(BETA_SEARCH_MAX)``, so the required block size exceeds the
+        ``find_root`` search bracket. Callers use ``oo`` for this out-of-range
+        result rather than a finite β value.
+
+        TESTS::
+
+            >>> from estimator.reduction import ReductionCost, RC
+            >>> ReductionCost._beta_unbracketed(RC.delta(ReductionCost.BETA_SEARCH_MAX))
+            False
+            >>> ReductionCost._beta_unbracketed(RR(1.0000000000453744))
+            True
+
+        """
+        return RR(delta) < ReductionCost._delta(ZZ(ReductionCost.BETA_SEARCH_MAX))
 
     @staticmethod
     def _beta_find_root(delta):
@@ -145,6 +167,9 @@ class ReductionCost:
             >>> from estimator.reduction import ReductionCost, RC
             >>> ReductionCost._beta_find_root(RC.delta(500))
             500
+            >>> from sage.all import oo
+            >>> ReductionCost._beta_find_root(RR(1.0000000000453744)) == oo
+            True
 
         """
         # handle beta < 40 separately
@@ -154,13 +179,18 @@ class ReductionCost:
 
         try:
             beta = find_root(
-                lambda beta: RR(ReductionCost._delta(beta) - delta), 40, 2**16, maxiter=500
+                lambda beta: RR(ReductionCost._delta(beta) - delta),
+                40,
+                ReductionCost.BETA_SEARCH_MAX,
+                maxiter=500,
             )
             beta = ceil(beta - 1e-8)
         except RuntimeError:
             # finding root failed; reasons:
             # 1. maxiter not sufficient
             # 2. no root in given interval
+            if ReductionCost._beta_unbracketed(delta):
+                return oo
             beta = ReductionCost._beta_simple(delta)
         return beta
 
@@ -242,7 +272,7 @@ class ReductionCost:
         else:
             return d**3 * B**2
 
-    def short_vectors(self, beta, d, N=None, B=None, preprocess=True):
+    def short_vectors(self, beta, d, N=None, B=None, preprocess=True, sieve_dim=None):
         """
         Cost of outputting many somewhat short vectors.
 
@@ -262,6 +292,8 @@ class ReductionCost:
         :param B: Bit-size of entries.
         :param preprocess: Include the cost of preprocessing the basis with BKZ-β.
                If ``False`` we assume the basis is already BKZ-β reduced.
+        :param sieve_dim: Sieve dimension. Present for consistent interface across cost models but ignored
+                in this function.
         :return: ``(ρ, c, N, β')``
 
         EXAMPLES::
@@ -467,11 +499,7 @@ class BDGL16(ReductionCost):
             175.4
 
         """
-        # TODO this is somewhat arbitrary
-        if beta <= 90:
-            return self._small(beta, d, B)
-        else:
-            return self._asymptotic(beta, d, B)
+        return self._asymptotic(beta, d, B)
 
 
 class LaaMosPol14(ReductionCost):

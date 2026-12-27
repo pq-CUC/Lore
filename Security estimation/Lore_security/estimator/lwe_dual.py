@@ -16,7 +16,7 @@ from .cost import Cost
 from .lwe_parameters import LWEParameters
 from .prob import drop as prob_drop, amplify as prob_amplify
 from .io import Logging
-from .conf import red_cost_model as red_cost_model_default, mitm_opt as mitm_opt_default
+from .conf import red_cost_model as red_cost_model_default, mitm_opt as mitm_opt_default, max_beta as max_beta_global
 from .errors import OutOfBoundsError, InsufficientSamplesError
 from .nd import DiscreteGaussian, SparseTernary
 from .lwe_guess import exhaustive_search, mitm, distinguish
@@ -138,7 +138,8 @@ class DualHybrid:
             it merely reports costs.
 
         """
-        Logging.log("dual", log_level, f"β={beta}, ζ={zeta}, h1={h1}")
+        if Logging.enabled("dual", log_level):
+            Logging.log("dual", log_level, f"β={beta}, ζ={zeta}, h1={h1}")
 
         delta = deltaf(beta)
 
@@ -148,7 +149,8 @@ class DualHybrid:
         params_slv, m_ = DualHybrid.dual_reduce(
             delta, params, zeta, h1, rho, t, log_level=log_level + 1
         )
-        Logging.log("dual", log_level + 1, f"red LWE instance: {repr(params_slv)}")
+        if Logging.enabled("dual", log_level + 1):
+            Logging.log("dual", log_level + 1, f"red LWE instance: {repr(params_slv)}")
 
         if t:
             cost = DualHybrid.fft_solver(params_slv, success_probability, t)
@@ -161,7 +163,8 @@ class DualHybrid:
 
         d = m_ + params.n - zeta
         _, cost_red, N, sieve_dim = red_cost_model.short_vectors(beta, d, cost["m"])
-        Logging.log("dual", log_level + 2, f"red: {Cost(rop=cost_red)!r}")
+        if Logging.enabled("dual", log_level + 2):
+            Logging.log("dual", log_level + 2, f"red: {Cost(rop=cost_red)!r}")
 
         # Add the runtime cost of sieving in dimension `sieve_dim` possibly multiple times.
         cost["rop"] += cost_red
@@ -176,7 +179,8 @@ class DualHybrid:
             raise RuntimeError(f"{d} < {params.n - zeta}, {params.n}, {zeta}, {m_}")
         cost["d"] = d
 
-        Logging.log("dual", log_level, f"{repr(cost)}")
+        if Logging.enabled("dual", log_level):
+            Logging.log("dual", log_level, f"{repr(cost)}")
 
         rep = 1
         if params.Xs.is_sparse:
@@ -300,20 +304,15 @@ class DualHybrid:
         else:
             f = f_t
 
-        # don't have a reliable upper bound for beta
-        # we choose n - k arbitrarily and adjust later if
-        # necessary
-        beta_upper = min(max(params.n - zeta, 40), 1024)
-        beta = beta_upper
-        while beta == beta_upper:
-            beta_upper *= 2
-            with local_minimum(40, beta_upper, opt_step) as it:
-                for beta in it:
-                    it.update(f(beta=beta))
-                for beta in it.neighborhood:
-                    it.update(f(beta=beta))
-                cost = it.y
-            beta = cost["beta"]
+        max_beta = max(min(params.m - zeta, max_beta_global), 40 + opt_step)
+        with local_minimum(40, max_beta, opt_step) as it:
+            for beta in it:
+                cost = f(beta=beta)
+                it.update(cost)
+            for beta in it.neighborhood:
+                it.update(f(beta=beta))
+            cost = it.y
+        beta = cost["beta"]
 
         cost["zeta"] = zeta
         if params.Xs.is_sparse:
@@ -410,9 +409,17 @@ class DualHybrid:
             >>> LWE.dual(schemes.CHHS_4096_67)
             rop: ≈2^206.8, mem: ≈2^137.5, m: ≈2^11.8, β: 616, d: 7779, ↻: 1, tag: dual
 
-            >>> dual_hybrid(schemes.Kyber512, red_cost_model=RC.GJ21, fft=True)
-            rop: ≈2^149.8, mem: ≈2^92.1, m: 510, t: 75, β: 400, d: 1000, ↻: 1, ζ: 22, tag: dual_hybrid
+            >>> dual_hybrid(schemes.Kyber512, red_cost_model=RC.GJ21)
+            rop: ≈2^151.4, mem: ≈2^145.8, m: 512, β: 406, d: 1002, ↻: 1, ζ: 22, tag: dual_hybrid
 
+            # small n examples (Issue #178)
+            >>> params = LWE.Parameters(n=8, q=2**128, Xs=ND.UniformMod(2**128), Xe=ND.UniformMod(2**124))
+            >>> LWE.dual(params)
+            rop: ≈2^105.9, mem: ≈2^65.6, m: 371, β: 275, d: 379, ↻: 1, tag: dual
+            >>> dual_hybrid(params)
+            rop: ≈2^104.5, mem: ≈2^64.5, m: 363, β: 270, d: 371, ↻: 1, ζ: 0, tag: dual_hybrid
+            >>> dual_hybrid(params, fft=True)
+            rop: ≈2^103.7, mem: ≈2^64.1, m: 361, t: 7, β: 267, d: 369, ↻: 1, ζ: 0, tag: dual_hybrid
         """
 
         Cost.register_impermanent(
@@ -427,7 +434,8 @@ class DualHybrid:
             t=False,
         )
 
-        Logging.log("dual", log_level, f"costing LWE instance: {repr(params)}")
+        if Logging.enabled("dual", log_level):
+            Logging.log("dual", log_level, f"costing LWE instance: {repr(params)}")
 
         params = params.normalize()
 
@@ -448,7 +456,8 @@ class DualHybrid:
                 h1_max = min(zeta, h)
                 if h1_min == h1_max:
                     h1_max = h1_min + 1
-                Logging.log("dual", log_level, f"h1 ∈ [{h1_min},{h1_max}] (zeta={zeta})")
+                if Logging.enabled("dual", log_level):
+                    Logging.log("dual", log_level, f"h1 ∈ [{h1_min},{h1_max}] (zeta={zeta})")
                 with local_minimum(h1_min, h1_max, log_level=log_level + 1) as it:
                     for h1 in it:
                         # ignoring fft on purpose for sparse secrets
@@ -476,8 +485,7 @@ class DualHybrid:
             log_level=log_level + 1,
             fft=fft,
         )
-
-        with local_minimum(1, params.n - 1, opt_step) as it:
+        with local_minimum(0, params.n, opt_step) as it:
             for zeta in it:
                 it.update(f(zeta=zeta))
             for zeta in it.neighborhood:
@@ -651,11 +659,19 @@ class MATZOV:
         """
         params = params.normalize()
 
-        for p in early_abort_range(2, params.q):
-            for k_enum in early_abort_range(0, params.n, 10):
-                for k_fft in early_abort_range(0, params.n - k_enum[0], 10):
-                    # RC.ADPS16(1754, 1754) ~ 2^(512)
-                    with local_minimum(40, min(params.n, 1754), log_level=log_level + 4) as it:
+        for p in early_abort_range(
+            2,
+            params.q,
+            step=lambda x: max(1, x // 10),
+            smallerf=lambda x, best: x < best,
+            patience=3,
+            abort_from=8 * params.Xs.stddev,
+        ):
+            for k_enum in early_abort_range(0, params.n, 10, patience=3):
+                for k_fft in early_abort_range(0, params.n - k_enum[0], 10, patience=3):
+                    precision = 1
+                    max_beta = max(min(params.m - k_enum[0] - k_fft[0], max_beta_global), 40 + precision)
+                    with local_minimum(40, max_beta, precision=precision, log_level=log_level + 4) as it:
                         for beta in it:
                             cost = self.cost(
                                 beta,
@@ -666,20 +682,21 @@ class MATZOV:
                                 red_cost_model=red_cost_model,
                             )
                             it.update(cost)
-                        Logging.log(
-                            "dual",
-                            log_level + 3,
-                            f"t: {k_fft[0]}, {repr(it.y)}",
-                        )
+                        if Logging.enabled("dual", log_level + 3):
+                            Logging.log(
+                                "dual",
+                                log_level + 3,
+                                f"t: {k_fft[0]}, {repr(it.y)}",
+                            )
                         k_fft[1].update(it.y)
-                Logging.log("dual", log_level + 2, f"ζ: {k_enum[0]}, {repr(k_fft[1].y)}")
+                if Logging.enabled("dual", log_level + 2):
+                    Logging.log("dual", log_level + 2, f"ζ: {k_enum[0]}, {repr(k_fft[1].y)}")
                 k_enum[1].update(k_fft[1].y)
-            Logging.log("dual", log_level + 1, f"p:{p[0]}, {repr(k_enum[1].y)}")
+            if Logging.enabled("dual", log_level + 1):
+                Logging.log("dual", log_level + 1, f"p:{p[0]}, {repr(k_enum[1].y)}")
             p[1].update(k_enum[1].y)
-            # if t == 0 then p is irrelevant, so we early abort that loop if that's the case once we hit t==0 twice.
-            if p[1].y["t"] == 0 and p[0] > 2:
-                break
-        Logging.log("dual", log_level, f"{repr(p[1].y)}")
+        if Logging.enabled("dual", log_level):
+            Logging.log("dual", log_level, f"{repr(p[1].y)}")
         return p[1].y
 
 

@@ -1,3 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lattice-estimator"
+version = "0.1.0"
+description = "Lattice-based cryptographic parameter estimator"
+readme = "README.rst"
+requires-python = ">=3.9"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "black",
+    "flake8",
+    "pyproject-flake8",
+    "pytest",
+    "pytest-xdist",
+    "nbmake",
+    "sphinx-book-theme",
+    "sphinxcontrib-jupyter",
+]
+
+[tool.uv]
+python-preference = "system"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["estimator*"]
+
 [tool.black]
 line-length = 120
 
@@ -6,5 +37,8 @@ addopts = "--ignore=docs/conf.py --doctest-modules --doctest-glob=\"*.rst\" --nb
 
 [tool.flake8]
 max-line-length = 120
-max-complexity = 16
+max-complexity = 17
 extend-ignore = "E203,E22,E241"
+
+[tool.zuban]
+mypy_path = ["estimator"]

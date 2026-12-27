@@ -7,6 +7,7 @@ from functools import partial
 from sage.all import oo
 
 from .sis_lattice import lattice
+from .sis_large_norm import large_norm
 from .sis_parameters import SISParameters as Parameters  # noqa
 from .conf import (
     red_cost_model as red_cost_model_default,
@@ -48,8 +49,17 @@ class Estimate:
         """
         algorithms = {}
 
-        # Only lattice attacks are supported on SIS for now
-        algorithms["lattice"] = partial(lattice, red_cost_model=RC.ADPS16, red_shape_model="lgsa")
+        # the shape model is ignored for euclidean norm bounds, where the required block
+        # size is derived directly from the length bound, so only request LGSA for infinity norms
+        if params.norm == oo:
+            algorithms["lattice"] = partial(lattice, red_cost_model=RC.ADPS16, red_shape_model="lgsa")
+        else:
+            algorithms["lattice"] = partial(lattice, red_cost_model=RC.ADPS16)
+
+        # the attack of [C:DucEspPos23]_ on q-ary lattices applies to euclidean instances with
+        # ν > q; it needs the q-vectors, so we give it the Z-shape simulator rather than the default
+        if params.norm == 2 and params.length_bound > params.q:
+            algorithms["large_norm"] = partial(large_norm, red_cost_model=RC.ADPS16, red_shape_model="zgsa")
 
         res_raw = batch_estimate(
             params, algorithms.values(), log_level=1, jobs=jobs, catch_exceptions=catch_exceptions
@@ -97,15 +107,15 @@ class Estimate:
         EXAMPLE ::
             >>> from estimator import *
             >>> _ = SIS.estimate(schemes.Dilithium2_MSIS_StrUnf)
-            lattice  :: rop: ≈2^150.6, red: ≈2^149.6, sieve: ≈2^149.6, β: 421, η: 428, ζ: 0, d: 2304, ...
+            lattice  :: rop: ≈2^149.3, red: ≈2^148.3, sieve: ≈2^148.4, β: 417, η: 424, ζ: 0, d: 2048, ...
 
             >>> params = SIS.Parameters(n=113, q=2048, length_bound=512, norm=2)
             >>> _ = SIS.estimate(params)
             lattice  :: rop: ≈2^47.0, red: ≈2^47.0, δ: 1.011391, β: 61, d: 276, tag: euclidean
 
-            >>> _ = SIS.estimate(params.updated(length_bound=16, norm=oo), red_shape_model="cn11")
-            lattice  :: rop: ≈2^65.8, red: ≈2^64.8, sieve: ≈2^64.9, β: 113, η: 142, ζ: 0, d: 2486, ...
-            >>> _ = SIS.estimate(params.updated(length_bound=16, norm=oo), quiet=True)
+            >>> _ = SIS.estimate(params.updated(length_bound=16, norm=oo, m=None), red_shape_model="cn11")
+            lattice  :: rop: ≈2^74.7, red: ≈2^73.6, sieve: ≈2^73.8, β: 158, η: 172, ζ: 136, d: 358, prob: 1, ...
+            >>> _ = SIS.estimate(params.updated(length_bound=16, norm=oo, m=None), quiet=True)
 
         """
 
@@ -114,6 +124,11 @@ class Estimate:
         algorithms["lattice"] = partial(
             lattice, red_cost_model=red_cost_model, red_shape_model=red_shape_model
         )
+
+        # the attack of [C:DucEspPos23]_ on q-ary lattices applies to euclidean instances with
+        # ν > q; it needs the q-vectors, so we give it the Z-shape simulator rather than the default
+        if params.norm == 2 and params.length_bound > params.q:
+            algorithms["large_norm"] = partial(large_norm, red_cost_model=red_cost_model, red_shape_model="zgsa")
 
         algorithms = {k: v for k, v in algorithms.items() if k not in deny_list}
         algorithms.update(add_list)
