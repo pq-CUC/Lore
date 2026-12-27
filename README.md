@@ -2,7 +2,7 @@
 
 This repository contains the C11 reference implementations (`Lore-SHAKE` and
 `Lore-SM3`) and parameter/DFR verification scripts for the **LORE** Key
-Encapsulation Mechanism (protocol revision `v8`, frame version byte `8`).
+Encapsulation Mechanism.
 
 LORE combines a composite modulus $Q = t \cdot q$ (fixed $q = 257$, small
 $t \in \{2, 4\}$) with Chinese Remainder Theorem (CRT) compression, fixed-weight
@@ -28,12 +28,12 @@ targets).
 
 ## Parameter Sets
 
-| Level | Suite | Ring $n$ | Rank $k$ | $(q, t)$ | Code | PK (B) | CT (B) | PK+CT (B) | KEM SK SHAKE / SM3 (B) | SS (B) |
+| Level | Parameter Set | Ring $n$ | Rank $k$ | $(q, t)$ | Code | PK (B) | CT (B) | PK+CT (B) | KEM SK SHAKE / SM3 (B) | SS (B) |
 |---|---|---:|---:|---|---|---:|---:|---:|---:|---:|
-| 1 | `v8-H-L1-G162` | 512 | 1 | `(257, 2)` | REP4 + G162 | 545 | 630 | 1,175 | 1,891 / 1,891 | 32 |
-| 2 | `v8-K-C6-L2` | 512 | 2 | `(257, 2)` | BCH(508, 256, 30) | 1,057 | 1,152 | 2,209 | 3,973 / 3,941 | 32 |
-| 3 | `v8-K-C6-L3` | 512 | 3 | `(257, 4)` | BCH(510, 384, 14) | 1,778 | 1,921 | 3,699 | 6,656 / 6,608 | 48 |
-| 4 | `v8-K-C7-L4` | 1024 | 2 | `(257, 2)` | BCH(1022, 512, 57) | 2,114 | 2,536 | 4,650 | 8,470 / 8,406 | 64 |
+| 1 | `LORE-128` | 512 | 1 | `(257, 2)` | REP4 + G162 | 545 | 630 | 1,175 | 1,891 / 1,891 | 32 |
+| 2 | `LORE-256` | 512 | 2 | `(257, 2)` | BCH(508, 256, 30) | 1,057 | 1,152 | 2,209 | 3,973 / 3,941 | 32 |
+| 3 | `LORE-384` | 512 | 3 | `(257, 4)` | BCH(510, 384, 14) | 1,778 | 1,921 | 3,699 | 6,656 / 6,608 | 48 |
+| 4 | `LORE-512` | 1024 | 2 | `(257, 2)` | BCH(1022, 512, 57) | 2,114 | 2,536 | 4,650 | 8,470 / 8,406 | 64 |
 
 ## 1. Building and Testing (`Reference implementation/`)
 
@@ -74,14 +74,14 @@ under `output/`. The verified SHA-256 digests are:
 
 | File | SHA-256 |
 |---|---|
-| `Lore-SHAKE/ref/output/KAT_KEM_Lore-SHAKE-v8-H-L1-G162.txt` | `7aaac0f7e4b17b0368c421c114980e45a79b7e94c2492504b25215f5dcfd250e` |
-| `Lore-SHAKE/ref/output/KAT_KEM_Lore-SHAKE-v8-K-C6-L2.txt` | `3c27bc16de12229d57d81302f9a237bbb0e6b6069b11dff3d7ca2feac18592f3` |
-| `Lore-SHAKE/ref/output/KAT_KEM_Lore-SHAKE-v8-K-C6-L3.txt` | `9abad8a2bee267ea1286915b8bf19b1c66a4c6f11e75fdf341b551e5ed626426` |
-| `Lore-SHAKE/ref/output/KAT_KEM_Lore-SHAKE-v8-K-C7-L4.txt` | `5b369f662c8a84f12418bac1611a06d8d91f8b28b9515d11417a0e9731c35d1b` |
-| `Lore-SM3/ref/output/KAT_KEM_Lore-SM3-v8-H-L1-G162.txt` | `80382e50e0bf48d4f47a63f3aaba9cc7d32d2bfb4d390e81b5a2dbdf0bb12643` |
-| `Lore-SM3/ref/output/KAT_KEM_Lore-SM3-v8-K-C6-L2.txt` | `6044a414f27ac13f075a3193aad990475e05b7cda7bdce9d829ffc62bf07042d` |
-| `Lore-SM3/ref/output/KAT_KEM_Lore-SM3-v8-K-C6-L3.txt` | `935f02595157a3bc80c69ce4bfb1369fa221e1bc5b87f01a97062d3389ee7765` |
-| `Lore-SM3/ref/output/KAT_KEM_Lore-SM3-v8-K-C7-L4.txt` | `b654515e9c2f1e8482802f9e29285f3438d85967177e856e250d9a9ccb7a7b90` |
+| `Lore-SHAKE/ref/output/KAT_KEM_Lore-SHAKE-128.txt` | `7aaac0f7e4b17b0368c421c114980e45a79b7e94c2492504b25215f5dcfd250e` |
+| `Lore-SHAKE/ref/output/KAT_KEM_Lore-SHAKE-256.txt` | `3c27bc16de12229d57d81302f9a237bbb0e6b6069b11dff3d7ca2feac18592f3` |
+| `Lore-SHAKE/ref/output/KAT_KEM_Lore-SHAKE-384.txt` | `9abad8a2bee267ea1286915b8bf19b1c66a4c6f11e75fdf341b551e5ed626426` |
+| `Lore-SHAKE/ref/output/KAT_KEM_Lore-SHAKE-512.txt` | `5b369f662c8a84f12418bac1611a06d8d91f8b28b9515d11417a0e9731c35d1b` |
+| `Lore-SM3/ref/output/KAT_KEM_Lore-SM3-128.txt` | `80382e50e0bf48d4f47a63f3aaba9cc7d32d2bfb4d390e81b5a2dbdf0bb12643` |
+| `Lore-SM3/ref/output/KAT_KEM_Lore-SM3-256.txt` | `6044a414f27ac13f075a3193aad990475e05b7cda7bdce9d829ffc62bf07042d` |
+| `Lore-SM3/ref/output/KAT_KEM_Lore-SM3-384.txt` | `935f02595157a3bc80c69ce4bfb1369fa221e1bc5b87f01a97062d3389ee7765` |
+| `Lore-SM3/ref/output/KAT_KEM_Lore-SM3-512.txt` | `b654515e9c2f1e8482802f9e29285f3438d85967177e856e250d9a9ccb7a7b90` |
 
 ## 2. Important Notes and Known Limitations
 
@@ -127,10 +127,10 @@ under `output/`. The verified SHA-256 digests are:
 
 ### Wire Compatibility, Side-Channel Scope, and DFR Bounds
 
-- **Wire compatibility**: Revision `v8` uses frame version byte `8` across all
-  levels and is not interoperable with earlier revisions (`1..7`), even when key
-  and ciphertext byte lengths match. Peers must agree on backend, level, and
-  revision out-of-band.
+- **Wire compatibility**: This release uses domain-separation frame version byte
+  `8` across all levels and is not interoperable with earlier drafts (`1..7`),
+  even when key and ciphertext byte lengths match. Peers must agree on backend
+  and parameter set out-of-band.
 - **Side-channel scope**: Secret-dependent operations in `indcpa.c`, `kem.c`,
   `v6_sampler.h`, `bch_fixed.h`, `grid162.h`, `active.h`, `poly.c`, `ntt.c`, and
   `verify.c` avoid secret-dependent branches and secret memory indexing, and

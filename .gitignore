@@ -28,8 +28,8 @@ obj_avx2/
 dist/
 
 # Compiled test and KAT binaries
-KAT_KEM_*
-PQCgenKAT_pke_*
+KAT_KEM_[1-4]
+PQCgenKAT_pke_[1-4]
 test_lore_*
 test_speed_*
 test_vectors_*

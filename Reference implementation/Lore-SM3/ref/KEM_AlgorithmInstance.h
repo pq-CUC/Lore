@@ -8,13 +8,13 @@
 
 /* API_PKC instance name for each parameter set. */
 #if LORE_LEVEL == 1
-#define ALGORITHM_INSTANCE "Lore-SM3-v8-H-L1-G162"
+#define ALGORITHM_INSTANCE "Lore-SM3-128"
 #elif LORE_LEVEL == 2
-#define ALGORITHM_INSTANCE "Lore-SM3-v8-K-C6-L2"
+#define ALGORITHM_INSTANCE "Lore-SM3-256"
 #elif LORE_LEVEL == 3
-#define ALGORITHM_INSTANCE "Lore-SM3-v8-K-C6-L3"
+#define ALGORITHM_INSTANCE "Lore-SM3-384"
 #elif LORE_LEVEL == 4
-#define ALGORITHM_INSTANCE "Lore-SM3-v8-K-C7-L4"
+#define ALGORITHM_INSTANCE "Lore-SM3-512"
 #else
 #error "Unsupported Lore level"
 #endif

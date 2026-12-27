@@ -2,8 +2,8 @@
 
 Build one `(backend, level)` configuration per binary; both backends and all
 four levels share the same exported C symbols. Peers must agree out-of-band on
-the backend, level, and protocol revision (`v8`, frame version byte `8`), as
-key and ciphertext lengths alone do not identify the revision.
+the backend and parameter set (domain-separation frame version byte `8`), as
+key and ciphertext lengths alone do not identify the wire format.
 
 ## CMake Build
 
@@ -32,10 +32,10 @@ selected backend directory.
 
 | Level | Public Key | Secret Key (SHAKE) | Secret Key (SM3) | Ciphertext | Shared Secret |
 |---|---:|---:|---:|---:|---:|
-| 1 (`H-L1-G162`) | 545 | 1,891 | 1,891 | 630 | 32 |
-| 2 (`K-C6-L2`) | 1,057 | 3,973 | 3,941 | 1,152 | 32 |
-| 3 (`K-C6-L3`) | 1,778 | 6,656 | 6,608 | 1,921 | 48 |
-| 4 (`K-C7-L4`) | 2,114 | 8,470 | 8,406 | 2,536 | 64 |
+| 1 (`LORE-128`) | 545 | 1,891 | 1,891 | 630 | 32 |
+| 2 (`LORE-256`) | 1,057 | 3,973 | 3,941 | 1,152 | 32 |
+| 3 (`LORE-384`) | 1,778 | 6,656 | 6,608 | 1,921 | 48 |
+| 4 (`LORE-512`) | 2,114 | 8,470 | 8,406 | 2,536 | 64 |
 
 ## API Contract
 
